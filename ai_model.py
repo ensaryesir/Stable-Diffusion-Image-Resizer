@@ -1,6 +1,4 @@
 """
-ai_model.py — AI (Inpainting) Module
-
 Loads the Stable Diffusion Inpainting model and performs
 outpainting (gap filling) inferences.
 """

@@ -1,6 +1,4 @@
 """
-app.py — Main Application and Gradio UI
-
 Takes an image, target dimensions, and prompt from the user.
 Manages expanding (AI outpainting) or shrinking processes.
 """
@@ -54,13 +52,15 @@ def preview_handler(
     image: Optional[Image.Image],
     target_w: int,
     target_h: int,
+    expansion_method: str = "AI Outpainting",
 ) -> Tuple[Optional[Image.Image], Optional[Image.Image], str]:
-    """Preview: Generates canvas and mask images.
+    """Preview: Generates canvas and mask images or performs border extrapolation.
 
     Args:
         image: Uploaded source image.
         target_w: Target width.
         target_h: Target height.
+        expansion_method: How to expand borders.
 
     Returns:
         (canvas_preview | resized, mask_preview | None, info_text)
@@ -79,6 +79,27 @@ def preview_handler(
         )
         return result["result"], None, info
 
+    if expansion_method.startswith("Resize:"):
+        algorithm = "nearest" if "Nearest" in expansion_method else "bilinear"
+        from image_utils import resize_with_algorithm
+        resized_result, elapsed = resize_with_algorithm(image, target_w, target_h, algorithm)
+        info = (
+            f"📐 Resize ({algorithm}): {orig_w}×{orig_h} → {target_w}×{target_h}\n"
+            f"⏱️ Processing time: {elapsed:.4f} seconds\n"
+            "✅ Result is ready. Right-click the image to download."
+        )
+        return resized_result, None, info
+
+    if expansion_method.startswith("Border:"):
+        border_mode = expansion_method.split(": ")[-1].lower()
+        from image_utils import expand_with_opencv
+        bordered_result = expand_with_opencv(image, target_w, target_h, border_mode)
+        info = (
+            f"📐 Expand ({border_mode}): {orig_w}×{orig_h} → {target_w}×{target_h}\n"
+            "✅ Result is ready. Right-click the image to download."
+        )
+        return bordered_result, None, info
+
     # Expand — preview
     info = (
         f"🔍 Expand: {orig_w}×{orig_h} → {target_w}×{target_h}\n"
@@ -92,6 +113,7 @@ def generate_handler(
     image: Optional[Image.Image],
     target_w: int,
     target_h: int,
+    expansion_method: str,
     prompt: str,
     negative_prompt: str,
     num_steps: int,
@@ -103,6 +125,7 @@ def generate_handler(
         image: Source image.
         target_w: Target width.
         target_h: Target height.
+        expansion_method: How to expand borders.
         prompt: Text description for AI.
         negative_prompt: Undesired elements.
         num_steps: Number of diffusion steps.
@@ -123,6 +146,28 @@ def generate_handler(
             result["result"],
             f"✅ Shrink completed: {orig_w}×{orig_h} → "
             f"{target_w}×{target_h} (AI not needed).",
+        )
+
+    # If manual resize algorithm is chosen
+    if expansion_method.startswith("Resize:"):
+        algorithm = "nearest" if "Nearest" in expansion_method else "bilinear"
+        from image_utils import resize_with_algorithm
+        resized_result, elapsed = resize_with_algorithm(image, target_w, target_h, algorithm)
+        return (
+            resized_result,
+            f"✅ Resize ({algorithm}) completed: {orig_w}×{orig_h} → "
+            f"{target_w}×{target_h} | ⏱️ {elapsed:.4f}s",
+        )
+
+    # If OpenCV border expansion is chosen
+    if expansion_method.startswith("Border:"):
+        border_mode = expansion_method.split(": ")[-1].lower()
+        from image_utils import expand_with_opencv
+        bordered_result = expand_with_opencv(image, target_w, target_h, border_mode)
+        return (
+            bordered_result,
+            f"✅ Expand ({border_mode}) completed: {orig_w}×{orig_h} → "
+            f"{target_w}×{target_h}",
         )
 
     # Expanding — run model
@@ -198,6 +243,24 @@ def create_ui() -> gr.Blocks:
                     value=768,
                 )
 
+                expansion_method = gr.Dropdown(
+                    choices=[
+                        "AI Outpainting",
+                        "Resize: Nearest Neighbor",
+                        "Resize: Bilinear",
+                        "Border: Replicate",
+                        "Border: Reflect",
+                        "Border: Wrap",
+                    ],
+                    value="AI Outpainting",
+                    label="Expansion Method",
+                    info=(
+                        "AI Outpainting: Generates new content with Stable Diffusion.\n"
+                        "Resize: Scales the entire image (Nearest=fast/pixelated, Bilinear=smooth).\n"
+                        "Border: Extends image edges using mathematical rules (Replicate/Reflect/Wrap)."
+                    )
+                )
+
                 with gr.Row():
                     preview_btn = gr.Button(
                         "👁️ Preview Canvas", variant="secondary"
@@ -261,7 +324,7 @@ def create_ui() -> gr.Blocks:
         # ── Button events ──
         preview_btn.click(
             fn=preview_handler,
-            inputs=[input_image, target_w, target_h],
+            inputs=[input_image, target_w, target_h, expansion_method],
             outputs=[canvas_output, mask_output, info_text],
         )
 
@@ -271,6 +334,7 @@ def create_ui() -> gr.Blocks:
                 input_image,
                 target_w,
                 target_h,
+                expansion_method,
                 prompt,
                 negative_prompt,
                 num_steps,
